@@ -115,3 +115,28 @@ class LedgerEntry(models.Model):
 
     def __str__(self) -> str:
         return f"{self.direction.upper()} {self.amount} -> {self.account.code}"
+
+
+
+class ReconciliationAuditLog(models.Model):
+    payment_event = models.ForeignKey(
+        PaymentEvent,
+        on_delete=models.CASCADE,
+        related_name="audit_logs",
+    )
+    order = models.ForeignKey(
+        Order,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="audit_logs",
+    )
+    actor = models.CharField(max_length=120, default="system")
+    action = models.CharField(max_length=60)
+    reason = models.TextField(blank=True)
+    before_state = models.JSONField(default=dict, blank=True)
+    after_state = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self) -> str:
+        return f"{self.action} on {self.payment_event} by {self.actor}"

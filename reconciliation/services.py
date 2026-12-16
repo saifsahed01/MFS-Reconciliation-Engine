@@ -120,3 +120,84 @@ def ingest_and_reconcile(payload: dict) -> tuple[PaymentEvent, bool]:
         if existing:
             return existing, False
         raise
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+from reconciliation.models import ReconciliationAuditLog
+
+
+def reconcile_payment_to_order(
+    payment_event_id: int,
+    order_code: str,
+    actor: str = "operator",
+    reason: str = "",
+) -> PaymentEvent:
+    with transaction.atomic():
+        event = PaymentEvent.objects.select_for_update().get(pk=payment_event_id)
+        if event.status in {PaymentEvent.Status.MATCHED, PaymentEvent.Status.PARTIAL}:
+            raise ValueError(f"Payment {event.trx_id} is already {event.status}.")
+
+        order = Order.objects.select_for_update().get(order_code=order_code.strip())
+        remaining = (order.total_amount - order.paid_amount).quantize(Decimal("0.01"))
+        if event.amount > remaining:
+            raise ValueError("Payment amount exceeds remaining order balance.")
+
+        before_state = {
+            "event_status": event.status,
+            "matched_order": event.matched_order.order_code if event.matched_order else None,
+            "order_paid_amount": str(order.paid_amount),
+            "order_status": order.status,
+        }
+
+        order.paid_amount = (order.paid_amount + event.amount).quantize(Decimal("0.01"))
+        if order.paid_amount >= order.total_amount:
+            order.status = Order.Status.PAID
+            event.status = PaymentEvent.Status.MATCHED
+        else:
+            order.status = Order.Status.PARTIALLY_PAID
+            event.status = PaymentEvent.Status.PARTIAL
+
+        event.matched_order = order
+        order.save(update_fields=["paid_amount", "status", "updated_at"])
+        event.save(update_fields=["matched_order", "status"])
+
+        post_balanced_transaction(
+            reference_type="manual_reconciliation",
+            reference_id=f"{order.order_code}:{event.trx_id}",
+            description=f"Manual match of {event.trx_id} to {order.order_code}",
+            postings=[
+                ("2090", LedgerEntry.Direction.DEBIT, event.amount),
+                ("4010", LedgerEntry.Direction.CREDIT, event.amount),
+            ],
+        )
+
+        after_state = {
+            "event_status": event.status,
+            "matched_order": order.order_code,
+            "order_paid_amount": str(order.paid_amount),
+            "order_status": order.status,
+        }
+
+        ReconciliationAuditLog.objects.create(
+            payment_event=event,
+            order=order,
+            actor=actor,
+            action="manual_match",
+            reason=reason,
+            before_state=before_state,
+            after_state=after_state,
+        )
+
+        return event
