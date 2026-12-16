@@ -77,9 +77,10 @@ def ingest_payment(request):
 
 
 #UI VIEWS ADDED
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from django.contrib import messages
-from django.db.models import Prefetch, Sum, Q
+from django.db import IntegrityError, transaction
+from django.db.models import Prefetch, Q, Sum
 from django.shortcuts import redirect, render
 from reconciliation.models import (
     LedgerEntry,
@@ -136,6 +137,45 @@ def reconciliation_queue(request):
 
 
 def orders_and_payments(request):
+    if request.method == "POST":
+        order_code = request.POST.get("order_code", "").strip()
+        raw_amount = request.POST.get("total_amount", "").strip()
+        expected_sender_ref = request.POST.get("expected_sender_ref", "").strip()
+
+        if not order_code:
+            messages.error(request, "Order code is required.")
+            return redirect("orders_and_payments")
+
+        try:
+            total_amount = Decimal(raw_amount).quantize(Decimal("0.01"))
+        except (InvalidOperation, ValueError):
+            messages.error(request, "Total amount must be a valid decimal number.")
+            return redirect("orders_and_payments")
+
+        if total_amount <= Decimal("0.00"):
+            messages.error(request, "Total amount must be greater than 0.00.")
+            return redirect("orders_and_payments")
+
+        if Order.objects.filter(order_code=order_code).exists():
+            messages.error(request, f"Order code '{order_code}' already exists.")
+            return redirect("orders_and_payments")
+
+        try:
+            with transaction.atomic():
+                order = Order.objects.create(
+                    order_code=order_code,
+                    total_amount=total_amount,
+                    expected_sender_ref=expected_sender_ref,
+                )
+            messages.success(
+                request,
+                f"Created order {order.order_code} for {order.total_amount}.",
+            )
+        except IntegrityError:
+            messages.error(request, f"Order code '{order_code}' already exists.")
+
+        return redirect("orders_and_payments")
+
     orders = Order.objects.prefetch_related("payment_events").order_by("-created_at")
     payments = PaymentEvent.objects.select_related("matched_order").order_by("-created_at")[:50]
     audit_logs = ReconciliationAuditLog.objects.select_related("payment_event", "order").order_by("-created_at")[:30]
@@ -149,7 +189,6 @@ def orders_and_payments(request):
             "audit_logs": audit_logs,
         },
     )
-
 
 def ledger_explorer(request):
     transactions = (

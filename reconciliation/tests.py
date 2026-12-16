@@ -1,6 +1,7 @@
 from decimal import Decimal
 from django.core.management import call_command
 from django.test import TestCase
+from django.urls import reverse
 from django.utils import timezone
 from reconciliation.models import (
     LedgerEntry,
@@ -108,3 +109,46 @@ class ReconciliationEngineTests(TestCase):
         self.order.refresh_from_db()
         self.assertEqual(self.order.status, Order.Status.PAID)
         self.assertAllTransactionsBalanced()
+
+
+class CreateOrderUITests(TestCase):
+    def test_create_order_valid_submission(self):
+        response = self.client.post(
+            reverse("orders_and_payments"),
+            data={
+                "order_code": "ORD-AUTO-1",
+                "total_amount": "1850.50",
+                "expected_sender_ref": "01722222222",
+            },
+            follow=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        order = Order.objects.get(order_code="ORD-AUTO-1")
+        self.assertEqual(order.total_amount, Decimal("1850.50"))
+        self.assertEqual(order.expected_sender_ref, "01722222222")
+        self.assertContains(response, "Created order ORD-AUTO-1 for 1850.50.")
+
+    def test_create_order_rejects_duplicate_code(self):
+        Order.objects.create(order_code="ORD-DUP", total_amount=Decimal("500.00"))
+        response = self.client.post(
+            reverse("orders_and_payments"),
+            data={
+                "order_code": "ORD-DUP",
+                "total_amount": "500.00",
+            },
+            follow=True,
+        )
+        self.assertEqual(Order.objects.filter(order_code="ORD-DUP").count(), 1)
+        self.assertContains(response, "already exists.")
+
+    def test_create_order_rejects_non_positive_amount(self):
+        response = self.client.post(
+            reverse("orders_and_payments"),
+            data={
+                "order_code": "ORD-ZERO",
+                "total_amount": "0.00",
+            },
+            follow=True,
+        )
+        self.assertFalse(Order.objects.filter(order_code="ORD-ZERO").exists())
+        self.assertContains(response, "Total amount must be greater than 0.00.")

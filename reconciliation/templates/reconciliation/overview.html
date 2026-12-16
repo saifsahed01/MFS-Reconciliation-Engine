@@ -1,7 +1,16 @@
 {% extends "reconciliation/base.html" %}
 {% block title %}Orders &amp; Payments{% endblock %}
 {% block content %}
-  <h1>Orders</h1>
+  <h1>Create New Order</h1>
+  <form method="post" class="inline" style="margin-bottom: 24px;">
+    {% csrf_token %}
+    <input type="text" name="order_code" placeholder="Order code (e.g. ORD-4001)" required />
+    <input type="number" name="total_amount" step="0.01" min="0.01" placeholder="Total amount (e.g. 1500.00)" required />
+    <input type="text" name="expected_sender_ref" placeholder="Expected sender phone/ref (optional)" />
+    <button type="submit">Create Order</button>
+  </form>
+
+  <h2>Orders</h2>
   <table>
     <thead>
       <tr>
