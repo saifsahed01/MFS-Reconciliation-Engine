@@ -48,49 +48,51 @@ This project was built to solve those problems cleanly using database-enforced i
 
 ### System Architecture Diagram
 
-```text
-+-----------------------------------------------------------------------+
-|                        Clients & Operator UI                          |
-|                                                                       |
-|  MFS Webhook Sender        Operator Browser           Django Admin    |
-|  POST /api/payments/       /, /overview/, /ledger/    /admin/         |
-|  ingest/ (X-Webhook-Token) Create Order & Match       Model/Inline    |
-+------------|---------------------------|----------------------|--------+
-             |                           |                      |
-             v                           v                      |
-+-----------------------------------------------------------------------+
-|                       Django Views & URLs                             |
-|  reconciliation/urls.py -> views.py (validation, auth, messages)    |
-+------------------------------------|----------------------------------+
-                                     |
-                                     v
-+-----------------------------------------------------------------------+
-|                   Reconciliation Service Layer                        |
-|  reconciliation/services.py                                           |
-|  - ingest_and_reconcile(payload)                                      |
-|  - reconcile_payment_to_order(payment_event_id, order_code, ...)    |
-|  - transaction.atomic() + select_for_update() + Decimal arithmetic    |
-+------------|---------------------------------------|------------------+
-             |                                       |
-             v                                       v
-+-------------------------------+       +-------------------------------+
-|   Domain & Audit Models       |       |    Double-Entry Ledger        |
-|                               |       |                               |
-|  Order                        |       |  LedgerAccount                |
-|  PaymentEvent                 |       |  LedgerTransaction            |
-|  ReconciliationAuditLog       |       |  LedgerEntry (debit / credit) |
-+-------------------------------+       +-------------------------------+
-             |                                       |
-             +-------------------+-------------------+
-                                 |
-                                 v
-+-----------------------------------------------------------------------+
-|                 PostgreSQL (psycopg + python-dotenv)                  |
-|  - UNIQUE (provider, trx_id)                                          |
-|  - UNIQUE order_code                                                  |
-|  - DECIMAL(12, 2) fixed-point columns                                 |
-|  - Row locks during atomic transactions                               |
-+-----------------------------------------------------------------------+
+```mermaid
+flowchart TB
+    subgraph Clients["Clients & Operators"]
+        MFS["MFS Webhook Sender\n(bKash / Nagad / etc.)"]
+        OP["Operator / Staff\n(Browser & Admin)"]
+    end
+
+    subgraph DjangoApp["Django Application (Python)"]
+        API["Webhook Ingestion API\nPOST /api/payments/ingest/\n(X-Webhook-Token check)"]
+        UI["Operator Web Views\n/ · /overview/ · /ledger/"]
+        ADMIN["Django Admin\n/admin/"]
+        SVC["Reconciliation Service Layer\n(services.py)\nIdempotency · select_for_update()\nPartial Match · Manual Match · Audit"]
+    end
+
+    subgraph DataLayer["PostgreSQL Database (psycopg · DECIMAL(12, 2))"]
+        ORDERS[("Order")]
+        PEVENTS[("PaymentEvent\nUNIQUE(provider, trx_id)")]
+        ACCTS[("LedgerAccount")]
+        TXNS[("LedgerTransaction")]
+        ENTRIES[("LedgerEntry\nDebit / Credit")]
+        AUDIT[("ReconciliationAuditLog")]
+    end
+
+    MFS -->|"JSON Payload + Token"| API
+    OP -->|"Create Order / Match / Inspect"| UI
+    OP -->|"Staff CRUD & Inline Entries"| ADMIN
+
+    API -->|"Atomic Transaction"| SVC
+    UI -->|"Atomic Transaction"| SVC
+    ADMIN --> ORDERS
+    ADMIN --> PEVENTS
+    ADMIN --> TXNS
+
+    SVC --> PEVENTS
+    SVC --> ORDERS
+    SVC --> TXNS
+    SVC --> ENTRIES
+    SVC --> ACCTS
+    SVC --> AUDIT
+
+    TXNS ---|"1 : N"| ENTRIES
+    ACCTS ---|"1 : N"| ENTRIES
+    ORDERS ---|"1 : N"| PEVENTS
+    PEVENTS ---|"1 : N"| AUDIT
+    ORDERS -.->|"0..1 : N"| AUDIT
 ```
 
 ---
