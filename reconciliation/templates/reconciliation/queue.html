@@ -1,0 +1,44 @@
+{% extends "reconciliation/base.html" %}
+{% block title %}Reconciliation Queue{% endblock %}
+{% block content %}
+  <h1>Unmatched &amp; Partial Payments Queue</h1>
+  <table>
+    <thead>
+      <tr>
+        <th>Provider / Trx ID</th>
+        <th>Amount</th>
+        <th>Sender Ref</th>
+        <th>Status</th>
+        <th>Manual Match to Open Order</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for ev in pending_events %}
+        <tr>
+          <td><strong>{{ ev.provider }}</strong> — {{ ev.trx_id }}</td>
+          <td>{{ ev.amount }}</td>
+          <td>{{ ev.sender_ref|default:"-" }}</td>
+          <td><span class="badge">{{ ev.status }}</span></td>
+          <td>
+            <form method="post" class="inline">
+              {% csrf_token %}
+              <input type="hidden" name="payment_id" value="{{ ev.id }}" />
+              <select name="order_code" required>
+                <option value="">Select open order...</option>
+                {% for ord in open_orders %}
+                  <option value="{{ ord.order_code }}">
+                    {{ ord.order_code }} (Paid {{ ord.paid_amount }} / {{ ord.total_amount }})
+                  </option>
+                {% endfor %}
+              </select>
+              <input type="text" name="reason" placeholder="Reason / ticket ref" />
+              <button type="submit">Match</button>
+            </form>
+          </td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="5">No unmatched or partial payments waiting in queue.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endblock %}

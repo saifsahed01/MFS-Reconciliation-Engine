@@ -1,0 +1,41 @@
+{% extends "reconciliation/base.html" %}
+{% block title %}Ledger Explorer{% endblock %}
+{% block content %}
+  <h1>Double-Entry Ledger Transactions</h1>
+  <table>
+    <thead>
+      <tr>
+        <th>TX #</th>
+        <th>Reference</th>
+        <th>Description</th>
+        <th>Entries</th>
+        <th>Debits / Credits</th>
+        <th>Balance</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for tx in transactions %}
+        <tr>
+          <td>{{ tx.id }}</td>
+          <td>{{ tx.reference_type }}: {{ tx.reference_id }}</td>
+          <td>{{ tx.description }}</td>
+          <td>
+            {% for entry in tx.entries.all %}
+              <div>{{ entry.direction|upper }} {{ entry.amount }} — {{ entry.account.code }} ({{ entry.account.name }})</div>
+            {% endfor %}
+          </td>
+          <td>DR {{ tx.debit_total }} / CR {{ tx.credit_total }}</td>
+          <td>
+            {% if tx.debit_total == tx.credit_total %}
+              <span class="ok">BALANCED</span>
+            {% else %}
+              <span class="bad">UNBALANCED</span>
+            {% endif %}
+          </td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="6">No ledger transactions posted yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endblock %}

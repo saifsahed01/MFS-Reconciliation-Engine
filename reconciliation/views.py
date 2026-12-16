@@ -69,3 +69,110 @@ def ingest_payment(request):
         },
         status=201 if created_new else 200,
     )
+
+
+
+
+
+
+
+#UI VIEWS ADDED
+from decimal import Decimal
+from django.contrib import messages
+from django.db.models import Prefetch, Sum, Q
+from django.shortcuts import redirect, render
+from reconciliation.models import (
+    LedgerEntry,
+    LedgerTransaction,
+    Order,
+    PaymentEvent,
+    ReconciliationAuditLog,
+)
+from reconciliation.services import reconcile_payment_to_order
+
+
+def reconciliation_queue(request):
+    if request.method == "POST":
+        payment_id = request.POST.get("payment_id")
+        order_code = request.POST.get("order_code", "").strip()
+        reason = request.POST.get("reason", "").strip()
+        actor = request.POST.get("actor", "").strip() or "operator"
+
+        if not payment_id or not order_code:
+            messages.error(request, "Please select an order before reconciling.")
+            return redirect("reconciliation_queue")
+
+        try:
+            event = reconcile_payment_to_order(
+                payment_event_id=int(payment_id),
+                order_code=order_code,
+                actor=actor,
+                reason=reason,
+            )
+            messages.success(
+                request,
+                f"Reconciled {event.trx_id} ({event.amount}) to {order_code} [{event.status}].",
+            )
+        except Exception as exc:
+            messages.error(request, f"Could not reconcile payment: {exc}")
+
+        return redirect("reconciliation_queue")
+
+    pending_events = (
+        PaymentEvent.objects.select_related("matched_order")
+        .filter(status__in=[PaymentEvent.Status.UNMATCHED, PaymentEvent.Status.PARTIAL])
+        .order_by("-created_at")
+    )
+    open_orders = Order.objects.exclude(status=Order.Status.PAID).order_by("created_at")
+
+    return render(
+        request,
+        "reconciliation/queue.html",
+        {
+            "pending_events": pending_events,
+            "open_orders": open_orders,
+        },
+    )
+
+
+def orders_and_payments(request):
+    orders = Order.objects.prefetch_related("payment_events").order_by("-created_at")
+    payments = PaymentEvent.objects.select_related("matched_order").order_by("-created_at")[:50]
+    audit_logs = ReconciliationAuditLog.objects.select_related("payment_event", "order").order_by("-created_at")[:30]
+
+    return render(
+        request,
+        "reconciliation/overview.html",
+        {
+            "orders": orders,
+            "payments": payments,
+            "audit_logs": audit_logs,
+        },
+    )
+
+
+def ledger_explorer(request):
+    transactions = (
+        LedgerTransaction.objects.prefetch_related(
+            Prefetch("entries", queryset=LedgerEntry.objects.select_related("account").order_by("id"))
+        )
+        .annotate(
+            debit_total=Sum(
+                "entries__amount",
+                filter=Q(entries__direction=LedgerEntry.Direction.DEBIT),
+                default=Decimal("0.00"),
+            ),
+            credit_total=Sum(
+                "entries__amount",
+                filter=Q(entries__direction=LedgerEntry.Direction.CREDIT),
+                default=Decimal("0.00"),
+            ),
+        )
+        .order_by("-created_at")[:50]
+    )
+
+    return render(
+        request,
+        "reconciliation/ledger.html",
+        {"transactions": transactions},
+    )

@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{% block title %}MFS Reconciliation Engine{% endblock %}</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 24px; color: #1f2937; background: #f9fafb; }
+    nav { display: flex; gap: 16px; margin-bottom: 20px; padding-bottom: 12px; border-bottom: 1px solid #e5e7eb; }
+    nav a { text-decoration: none; font-weight: 600; color: #2563eb; }
+    .msg { padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }
+    .msg.success { background: #dcfce7; color: #166534; }
+    .msg.error { background: #fee2e2; color: #991b1b; }
+    table { width: 100%; border-collapse: collapse; background: #fff; margin-bottom: 24px; }
+    th, td { border: 1px solid #e5e7eb; padding: 8px 10px; text-align: left; font-size: 14px; }
+    th { background: #f3f4f6; }
+    .badge { padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #e5e7eb; }
+    .ok { color: #166534; font-weight: 600; }
+    .bad { color: #991b1b; font-weight: 700; }
+    form.inline { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    input, select, button { padding: 6px 8px; font-size: 13px; }
+    button { cursor: pointer; background: #2563eb; color: #fff; border: none; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <nav>
+    <a href="{% url 'reconciliation_queue' %}">Reconciliation Queue</a>
+    <a href="{% url 'orders_and_payments' %}">Orders &amp; Payments</a>
+    <a href="{% url 'ledger_explorer' %}">Ledger &amp; Audit</a>
+    <a href="/admin/">Admin</a>
+  </nav>
+
+  {% for message in messages %}
+    <div class="msg {{ message.tags }}">{{ message }}</div>
+  {% endfor %}
+
+  {% block content %}{% endblock %}
+</body>
+</html>

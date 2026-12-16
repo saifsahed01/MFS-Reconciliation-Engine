@@ -1,0 +1,81 @@
+{% extends "reconciliation/base.html" %}
+{% block title %}Orders &amp; Payments{% endblock %}
+{% block content %}
+  <h1>Orders</h1>
+  <table>
+    <thead>
+      <tr>
+        <th>Order Code</th>
+        <th>Total</th>
+        <th>Paid</th>
+        <th>Status</th>
+        <th>Expected Sender</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for ord in orders %}
+        <tr>
+          <td>{{ ord.order_code }}</td>
+          <td>{{ ord.total_amount }}</td>
+          <td>{{ ord.paid_amount }}</td>
+          <td><span class="badge">{{ ord.status }}</span></td>
+          <td>{{ ord.expected_sender_ref|default:"-" }}</td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="5">No orders yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <h2>Recent Payment Events</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Provider / Trx ID</th>
+        <th>Amount</th>
+        <th>Status</th>
+        <th>Matched Order</th>
+        <th>Occurred At</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for ev in payments %}
+        <tr>
+          <td>{{ ev.provider }} — {{ ev.trx_id }}</td>
+          <td>{{ ev.amount }}</td>
+          <td><span class="badge">{{ ev.status }}</span></td>
+          <td>{{ ev.matched_order.order_code|default:"-" }}</td>
+          <td>{{ ev.occurred_at }}</td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="5">No payment events ingested yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <h2>Manual Reconciliation Audit Log</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>When</th>
+        <th>Actor</th>
+        <th>Payment</th>
+        <th>Order</th>
+        <th>Reason</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for log in audit_logs %}
+        <tr>
+          <td>{{ log.created_at }}</td>
+          <td>{{ log.actor }}</td>
+          <td>{{ log.payment_event.trx_id }}</td>
+          <td>{{ log.order.order_code|default:"-" }}</td>
+          <td>{{ log.reason|default:"-" }}</td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="5">No manual reconciliation actions recorded yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endblock %}
