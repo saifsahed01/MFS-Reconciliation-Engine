@@ -24,134 +24,126 @@ MFS payment callbacks and order settlements rarely arrive in a clean, linear ord
 
 ---
 
-## 3. What It Does & Why It Is Impactful
+## System Architecture
 
-### Capabilities
-* **Idempotent Webhook Ingestion (`POST /api/payments/ingest/`):** Protected by `X-Webhook-Token` and backed by a unique constraint on `(provider, trx_id)` so retries return the existing `PaymentEvent` without double-posting ledger entries or double-counting payments.
-* **Order Matching & Partial Settlements:** Matches payments to `Order` records via `order_ref` (or `expected_sender_ref`), accumulates `paid_amount` incrementally across partial payments, transitions order state (`pending` $\rightarrow$ `partially_paid` $\rightarrow$ `paid`), and routes unmatched funds to `unmatched` status.
-* **Double-Entry Ledger & Manual Reconciliation:** Posts balanced `debit` and `credit` `LedgerEntry` lines per `LedgerTransaction` using `select_for_update()` inside `transaction.atomic()`, paired with operator UI views (`/`, `/overview/`, `/ledger/`), Django Admin (`/admin/`), and `ReconciliationAuditLog` tracking.
+```mermaid
+flowchart TB
+    subgraph Clients["Clients & Operators"]
+        MFS["MFS Webhook Sender\n(bKash / Nagad / etc.)"]
+        OP["Operator / Staff\n(Browser & Django Admin)"]
+    end
 
-### Why It Is Impactful
-* **Demonstrates production financial engineering fundamentals:** Idempotency keys, `Decimal` math, `select_for_update()`, `transaction.atomic()`, double-entry accounting, and audit logs address core fintech reliability requirements.
-* **Eliminates silent money loss and accounting drift:** Unmatched funds are safely captured, partial payments are tracked accurately, and every state change has balanced ledger entries and an audit trail (`actor`, `reason`, before/after state).
-* **Bridges backend logic with operational usability:** Combines the reconciliation engine with an operator queue, browser order creation form, audit log viewer, and automated test suite (`python manage.py test`).
+    subgraph DjangoApp["Django Application (Python)"]
+        API["Webhook Ingestion API\nPOST /api/payments/ingest/\n(X-Webhook-Token check)"]
+        UI["Operator Web Views\n/ · /overview/ · /ledger/"]
+        ADMIN["Django Admin\n/admin/"]
+        SVC["Reconciliation Service Layer\n(services.py)\nIdempotency · select_for_update()\nPartial Match · Manual Match · Audit"]
+    end
 
----
+    subgraph DataLayer["PostgreSQL Database (psycopg · DECIMAL(12, 2))"]
+        ORDERS[("Order")]
+        PEVENTS[("PaymentEvent\nUNIQUE(provider, trx_id)")]
+        ACCTS[("LedgerAccount")]
+        TXNS[("LedgerTransaction")]
+        ENTRIES[("LedgerEntry\nDebit / Credit")]
+        AUDIT[("ReconciliationAuditLog")]
+    end
 
-## 4. Core Architecture & Financial Invariants
+    MFS -->|"JSON Payload + Token"| API
+    OP -->|"Create Order / Match / Inspect"| UI
+    OP -->|"Staff CRUD & Inline Entries"| ADMIN
 
-* **Fixed-Point Decimal Math (`Decimal`, `DECIMAL(12, 2)`)**: Monetary values use fixed-point decimals rather than binary floating-point numbers to prevent rounding drift across order totals, partial payments, and ledger postings.
-* **Strict Webhook Idempotency**: Enforces uniqueness on `(provider, trx_id)` so duplicate webhook deliveries or provider retries return the existing `PaymentEvent` without double-posting ledger entries or double-counting order payments.
-* **Row-Level Concurrency Control (`select_for_update()`)**: Wraps matching, partial accumulation, manual reconciliation, and ledger posting inside atomic database transactions (`transaction.atomic()`) with row-level locks on `Order` and `PaymentEvent` rows.
-* **Balanced Double-Entry Ledger**: Every `LedgerTransaction` pairs `LedgerEntry` rows with `debit` and `credit` directions such that total debits equal total credits across the chart of accounts (`LedgerAccount`).
-* **Auditable Manual Reconciliation**: Operator actions that match `unmatched` or `partial` payments to open orders post a balanced suspense-to-revenue transfer and write a `ReconciliationAuditLog` entry with before/after state and operator reason.
+    API -->|"Atomic Transaction"| SVC
+    UI -->|"Atomic Transaction"| SVC
+    ADMIN --> ORDERS
+    ADMIN --> PEVENTS
+    ADMIN --> TXNS
 
-### System Architecture Diagram
+    SVC --> PEVENTS
+    SVC --> ORDERS
+    SVC --> TXNS
+    SVC --> ENTRIES
+    SVC --> ACCTS
+    SVC --> AUDIT
 
-```text
-+-----------------------------------------------------------------------+
-|                        Clients & Operator UI                          |
-|                                                                       |
-|  MFS Webhook Sender        Operator Browser           Django Admin    |
-|  POST /api/payments/       /, /overview/, /ledger/    /admin/         |
-|  ingest/ (X-Webhook-Token) Create Order & Match       Model/Inline    |
-+------------|---------------------------|----------------------|--------+
-             |                           |                      |
-             v                           v                      |
-+-----------------------------------------------------------------------+
-|                       Django Views & URLs                             |
-|  reconciliation/urls.py -> views.py (validation, auth, messages)    |
-+------------------------------------|----------------------------------+
-                                     |
-                                     v
-+-----------------------------------------------------------------------+
-|                   Reconciliation Service Layer                        |
-|  reconciliation/services.py                                           |
-|  - ingest_and_reconcile(payload)                                      |
-|  - reconcile_payment_to_order(payment_event_id, order_code, ...)    |
-|  - transaction.atomic() + select_for_update() + Decimal arithmetic    |
-+------------|---------------------------------------|------------------+
-             |                                       |
-             v                                       v
-+-------------------------------+       +-------------------------------+
-|   Domain & Audit Models       |       |    Double-Entry Ledger        |
-|                               |       |                               |
-|  Order                        |       |  LedgerAccount                |
-|  PaymentEvent                 |       |  LedgerTransaction            |
-|  ReconciliationAuditLog       |       |  LedgerEntry (debit / credit) |
-+-------------------------------+       +-------------------------------+
-             |                                       |
-             +-------------------+-------------------+
-                                 |
-                                 v
-+-----------------------------------------------------------------------+
-|                 PostgreSQL (psycopg + python-dotenv)                  |
-|  - UNIQUE (provider, trx_id)                                          |
-|  - UNIQUE order_code                                                  |
-|  - DECIMAL(12, 2) fixed-point columns                                 |
-|  - Row locks during atomic transactions                               |
-+-----------------------------------------------------------------------+
+    TXNS ---|"1 : N"| ENTRIES
+    ACCTS ---|"1 : N"| ENTRIES
+    ORDERS ---|"1 : N"| PEVENTS
+    PEVENTS ---|"1 : N"| AUDIT
+    ORDERS -.->|"0..1 : N"| AUDIT
 ```
 
 ---
 
 ## Domain & Ledger Class Diagram
 
-```text
-+-----------------------------------+
-|               Order               |
-+-----------------------------------+
-| + order_code : CharField (unique) |
-| + total_amount : Decimal(12, 2)   |
-| + paid_amount : Decimal(12, 2)    |
-| + expected_sender_ref : CharField |
-| + status : CharField              |
-|   [pending|partially_paid|paid]   |
-| + created_at : DateTimeField      |
-| + updated_at : DateTimeField      |
-+-----------------------------------+
-                  ^
-                  | matched_order (FK, 0..1 to 0..*)
-                  |
-+-----------------------------------+        1        * +---------------------------+
-|           PaymentEvent            |------------------>|   ReconciliationAuditLog  |
-+-----------------------------------+                   +---------------------------+
-| + provider : CharField            |                   | + payment_event : FK      |
-| + trx_id : CharField              |                   | + order : FK (nullable)   |
-| + amount : Decimal(12, 2)         |                   | + actor : CharField       |
-| + sender_ref : CharField          |                   | + action : CharField      |
-| + order_ref : CharField           |                   | + reason : TextField      |
-| + status : CharField              |                   | + before_state : JSONField|
-|   [unmatched|partial|matched]     |                   | + after_state : JSONField |
-| + occurred_at : DateTimeField     |                   | + created_at : DateTimeField|
-| + created_at : DateTimeField      |                   +---------------------------+
-| --                                |                                 ^
-| UNIQUE (provider, trx_id)         |                                 | order (FK, 0..1 to 0..*)
-+-----------------------------------+                   +---------------+-----------+
-                                                        |           Order           |
-                                                        +---------------------------+
+```mermaid
+classDiagram
+    class Order {
+        +int id
+        +CharField order_code
+        +DecimalField total_amount
+        +DecimalField paid_amount
+        +CharField expected_sender_ref
+        +CharField status
+        +DateTimeField created_at
+        +DateTimeField updated_at
+    }
 
-+-----------------------------------+        1        * +---------------------------+
-|         LedgerTransaction         |------------------>|        LedgerEntry        |
-+-----------------------------------+                   +---------------------------+
-| + reference_type : CharField      |                   | + transaction : FK        |
-| + reference_id : CharField        |                   | + account : FK            |
-| + description : CharField         |                   | + direction : CharField   |
-| + created_at : DateTimeField      |                   |   [debit | credit]        |
-+-----------------------------------+                   | + amount : Decimal(12, 2) |
-                  ^                                     | + created_at : DateTimeField|
-                  |                                     +---------------------------+
-                  |                                                   *
-                  |                                                   | account (FK)
-                  |                                                   v
-                  |                                     +---------------------------+
-                  |                                     |       LedgerAccount       |
-                  |                                     +---------------------------+
-                  |                                     | + code : CharField (unique)|
-                  |                                     | + name : CharField        |
-                  |                                     | + account_type : CharField|
-                  |                                     | + is_active : BooleanField|
-                  |                                     +---------------------------+
+    class PaymentEvent {
+        +int id
+        +CharField provider
+        +CharField trx_id
+        +DecimalField amount
+        +CharField sender_ref
+        +CharField status
+        +ForeignKey matched_order
+        +DateTimeField occurred_at
+        +DateTimeField created_at
+    }
+
+    class LedgerAccount {
+        +int id
+        +CharField code
+        +CharField name
+        +CharField account_type
+        +BooleanField is_active
+    }
+
+    class LedgerTransaction {
+        +int id
+        +CharField reference_type
+        +CharField reference_id
+        +CharField description
+        +DateTimeField created_at
+    }
+
+    class LedgerEntry {
+        +int id
+        +ForeignKey transaction
+        +ForeignKey account
+        +CharField direction
+        +DecimalField amount
+        +DateTimeField created_at
+    }
+
+    class ReconciliationAuditLog {
+        +int id
+        +ForeignKey payment_event
+        +ForeignKey order
+        +CharField actor
+        +CharField action
+        +TextField reason
+        +JSONField before_state
+        +JSONField after_state
+        +DateTimeField created_at
+    }
+
+    Order "1" <-- "0..*" PaymentEvent : matched_order
+    LedgerTransaction "1" <-- "2..*" LedgerEntry : transaction
+    LedgerAccount "1" <-- "0..*" LedgerEntry : account
+    PaymentEvent "1" <-- "0..*" ReconciliationAuditLog : payment_event
+    Order "0..1" <-- "0..*" ReconciliationAuditLog : order
 ```
 
 ---
@@ -238,11 +230,15 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/payments/ingest/" `
 * Re-sending the same `provider` and `trx_id` hits the idempotency path without double-posting.
 * Payments without a matching order land in `unmatched` status so an operator can review and reconcile them.
 
+### 2. Operator Console & Admin Routes
+
+* **`/overview/`**: Create orders from the form, inspect order `paid_amount` vs. `total_amount` and status, review recent payment events, and view audit logs.
+* **`/`**: Work through `unmatched` and `partial` payment events in the reconciliation queue with an operator reason.
+* **`/ledger/`**: Inspect `LedgerTransaction` records, paired `debit`/`credit` entries, and transaction balance checks.
+* **`/admin/`**: Inspect and manage records in Django Admin, including inline `LedgerEntry` items on transactions.
+
 ---
 
-## 10. Operator UI & Django Admin
+## License
 
-* **Reconciliation Queue (`/`)**: Review `unmatched` and `partial` payment events, select an open order, record a reconciliation reason, and execute manual matching.
-* **Orders & Payments (`/overview/`)**: Create orders from the browser, inspect order balances (`paid_amount` vs. `total_amount`) and statuses, view recent payment events, and audit manual reconciliation history.
-* **Ledger & Audit (`/ledger/`)**: Inspect `LedgerTransaction` records, paired `debit`/`credit` `LedgerEntry` lines, and per-transaction balance status.
-* **Django Admin (`/admin/`)**: Staff inspection and search across orders, payment events, accounts, audit logs, and ledger transactions with inline ledger entries.
+Distributed under the **MIT License**. See [LICENSE](LICENSE) for details.
