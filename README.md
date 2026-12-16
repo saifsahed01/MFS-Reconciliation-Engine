@@ -97,61 +97,75 @@ This project was built to solve those problems cleanly using database-enforced i
 
 ## 5. Class Diagram
 
-```text
-+-----------------------------------+
-|               Order               |
-+-----------------------------------+
-| + order_code : CharField (unique) |
-| + total_amount : Decimal(12, 2)   |
-| + paid_amount : Decimal(12, 2)    |
-| + expected_sender_ref : CharField |
-| + status : CharField              |
-|   [pending|partially_paid|paid]   |
-| + created_at : DateTimeField      |
-| + updated_at : DateTimeField      |
-+-----------------------------------+
-                  ^
-                  | matched_order (FK, 0..1 to 0..*)
-                  |
-+-----------------------------------+        1        * +---------------------------+
-|           PaymentEvent            |------------------>|   ReconciliationAuditLog  |
-+-----------------------------------+                   +---------------------------+
-| + provider : CharField            |                   | + payment_event : FK      |
-| + trx_id : CharField              |                   | + order : FK (nullable)   |
-| + amount : Decimal(12, 2)         |                   | + actor : CharField       |
-| + sender_ref : CharField          |                   | + action : CharField      |
-| + order_ref : CharField           |                   | + reason : TextField      |
-| + status : CharField              |                   | + before_state : JSONField|
-|   [unmatched|partial|matched]     |                   | + after_state : JSONField |
-| + occurred_at : DateTimeField     |                   | + created_at : DateTimeField|
-| + created_at : DateTimeField      |                   +---------------------------+
-| --                                |                                 ^
-| UNIQUE (provider, trx_id)         |                                 | order (FK, 0..1 to 0..*)
-+-----------------------------------+                   +---------------+-----------+
-                                                        |           Order           |
-                                                        +---------------------------+
+```mermaid
+classDiagram
+    direction TB
 
-+-----------------------------------+        1        * +---------------------------+
-|         LedgerTransaction         |------------------>|        LedgerEntry        |
-+-----------------------------------+                   +---------------------------+
-| + reference_type : CharField      |                   | + transaction : FK        |
-| + reference_id : CharField        |                   | + account : FK            |
-| + description : CharField         |                   | + direction : CharField   |
-| + created_at : DateTimeField      |                   |   [debit | credit]        |
-+-----------------------------------+                   | + amount : Decimal(12, 2) |
-                  ^                                     | + created_at : DateTimeField|
-                  |                                     +---------------------------+
-                  |                                                   *
-                  |                                                   | account (FK)
-                  |                                                   v
-                  |                                     +---------------------------+
-                  |                                     |       LedgerAccount       |
-                  |                                     +---------------------------+
-                  |                                     | + code : CharField (unique)|
-                  |                                     | + name : CharField        |
-                  |                                     | + account_type : CharField|
-                  |                                     | + is_active : BooleanField|
-                  |                                     +---------------------------+
+    class Order {
+        +UUID or int id
+        +CharField order_code
+        +DecimalField total_amount
+        +DecimalField paid_amount
+        +CharField expected_sender_ref
+        +CharField status
+        +DateTimeField created_at
+        +DateTimeField updated_at
+    }
+
+    class PaymentEvent {
+        +UUID or int id
+        +CharField provider
+        +CharField trx_id
+        +DecimalField amount
+        +CharField sender_ref
+        +CharField status
+        +ForeignKey matched_order
+        +DateTimeField occurred_at
+        +DateTimeField created_at
+    }
+
+    class LedgerAccount {
+        +UUID or int id
+        +CharField code
+        +CharField name
+        +CharField account_type
+        +BooleanField is_active
+    }
+
+    class LedgerTransaction {
+        +UUID or int id
+        +CharField reference_type
+        +CharField reference_id
+        +CharField description
+        +DateTimeField created_at
+    }
+
+    class LedgerEntry {
+        +UUID or int id
+        +ForeignKey transaction
+        +ForeignKey account
+        +CharField direction
+        +DecimalField amount
+        +DateTimeField created_at
+    }
+
+    class ReconciliationAuditLog {
+        +UUID or int id
+        +ForeignKey payment_event
+        +ForeignKey order
+        +CharField actor
+        +CharField action
+        +TextField reason
+        +JSONField before_state
+        +JSONField after_state
+        +DateTimeField created_at
+    }
+
+    Order "1" <-- "0..*" PaymentEvent : matched_order
+    LedgerTransaction "1" <-- "2..*" LedgerEntry : transaction
+    LedgerAccount "1" <-- "0..*" LedgerEntry : account
+    PaymentEvent "1" <-- "0..*" ReconciliationAuditLog : payment_event
+    Order "0..1" <-- "0..*" ReconciliationAuditLog : order
 ```
 
 ---
